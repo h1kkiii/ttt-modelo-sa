@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tres en Raya · Red Neuronal (TensorFlow.js)</title>
+
+<!-- TensorFlow.js (mismo enfoque del libro: tf.loadLayersModel) -->
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+
+<style>
+  :root{
+    --bg:#0d0e12;
+    --surface:#16181f;
+    --surface-2:#1d2029;
+    --line:#2a2e3a;
+    --text:#e7e9ef;
+    --muted:#8b90a0;
+    --ai:#ff5470;        /* IA  -> X */
+    --human:#4fd6e0;     /* humano -> O */
+    --ai-soft:rgba(255,84,112,0.14);
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font-family:'Inter',system-ui,sans-serif;
+    min-height:100vh; display:flex; flex-direction:column; align-items:center;
+    padding:40px 20px;
+  }
+  .eyebrow{
+    font-family:'Space Grotesk',sans-serif; letter-spacing:.28em;
+    text-transform:uppercase; font-size:12px; color:var(--muted); margin:0 0 8px;
+  }
+  h1{
+    font-family:'Space Grotesk',sans-serif; font-weight:700;
+    font-size:clamp(28px,5vw,42px); margin:0; line-height:1.05; text-align:center;
+  }
+  h1 .accent{color:var(--ai);}
+  .subtitle{color:var(--muted); margin:14px 0 32px; text-align:center; max-width:480px; font-size:15px;}
+
+  .layout{display:flex; gap:32px; flex-wrap:wrap; justify-content:center; align-items:flex-start;}
+
+  /* Tablero */
+  .board{
+    display:grid; grid-template-columns:repeat(3,96px); grid-template-rows:repeat(3,96px);
+    gap:6px; background:var(--line); padding:6px; border-radius:14px;
+  }
+  .cell{
+    background:var(--surface); border:none; border-radius:8px; cursor:pointer;
+    font-family:'Space Grotesk',sans-serif; font-size:46px; font-weight:700;
+    color:var(--text); display:flex; align-items:center; justify-content:center;
+    position:relative; transition:background .15s, transform .05s;
+  }
+  .cell:hover:not(:disabled){background:var(--surface-2);}
+  .cell:active:not(:disabled){transform:scale(.97);}
+  .cell:disabled{cursor:default;}
+  .cell.ai{color:var(--ai);}
+  .cell.human{color:var(--human);}
+  /* heatmap de confianza de la IA sobre casillas vacias */
+  .cell .conf{
+    position:absolute; bottom:6px; left:0; right:0; text-align:center;
+    font-family:'Inter',sans-serif; font-size:10px; color:var(--muted); font-weight:500;
+  }
+  .cell .heat{
+    position:absolute; inset:0; border-radius:8px; background:var(--ai-soft);
+    opacity:0; pointer-events:none; transition:opacity .3s;
+  }
+  .cell.win{outline:2px solid var(--ai); outline-offset:-2px;}
+
+  /* Panel lateral */
+  .panel{
+    background:var(--surface); border:1px solid var(--line); border-radius:14px;
+    padding:22px; width:260px; display:flex; flex-direction:column; gap:18px;
+  }
+  .status{font-family:'Space Grotesk',sans-serif; font-size:18px; font-weight:500; line-height:1.3;}
+  .status.win{color:var(--ai);} .status.lose{color:var(--human);} .status.draw{color:var(--muted);}
+  .legend{display:flex; flex-direction:column; gap:10px; font-size:13px;}
+  .legend .row{display:flex; align-items:center; gap:10px; color:var(--muted);}
+  .legend .mark{font-family:'Space Grotesk',sans-serif; font-weight:700; font-size:18px; width:20px; text-align:center;}
+  .legend .mark.ai{color:var(--ai);} .legend .mark.human{color:var(--human);}
+  .think{font-size:12px; color:var(--muted); line-height:1.5; border-top:1px solid var(--line); padding-top:14px;}
+  .think b{color:var(--text); font-weight:500;}
+  button.action{
+    font-family:'Space Grotesk',sans-serif; font-weight:500; font-size:14px;
+    background:var(--ai); color:#0d0e12; border:none; border-radius:8px;
+    padding:11px; cursor:pointer; transition:opacity .15s;
+  }
+  button.action:hover{opacity:.88;}
+  .loading{color:var(--muted); font-size:14px;}
+  @media (max-width:560px){ .panel{width:300px;} }
+</style>
+</head>
+<body>
+
+<p class="eyebrow">TensorFlow.js · Capítulo 5</p>
+<h1>Tres en Raya contra una <span class="accent">red neuronal</span></h1>
+<p class="subtitle">
+  La IA usa el modelo pre-entrenado del libro <em>Learn TensorFlow.js</em>. En cada turno
+  alimenta el tablero a la red y juega la casilla con mayor probabilidad (softmax).
+</p>
+
+<div class="layout">
+  <div class="board" id="board"></div>
+
+  <div class="panel">
+    <div class="status" id="status"><span class="loading">Cargando modelo…</span></div>
+
+    <div class="legend">
+      <div class="row"><span class="mark ai">✕</span> IA &nbsp;<span style="color:var(--muted)">(juega primero)</span></div>
+      <div class="row"><span class="mark human">◯</span> Vos</div>
+    </div>
+
+    <div class="think" id="think">
+      La red devuelve una probabilidad para cada casilla. El número pequeño que vas a ver
+      sobre las casillas vacías es la <b>confianza</b> con la que la IA considera esa jugada.
+    </div>
+
+    <button class="action" id="reset">Reiniciar partida</button>
+  </div>
+</div>
+
+<script>
+// ============================================================
+//  TRES EN RAYA con el modelo del libro "Learn TensorFlow.js"
+//  Codificacion del tablero:  IA = 1 (✕) | Humano = -1 (◯) | vacio = 0
+//  La IA es el jugador 1 y abre la partida.
+// ============================================================
+
+const WIN_LINES = [
+  [0,1,2],[3,4,5],[6,7,8], // filas
+  [0,3,6],[1,4,7],[2,5,8], // columnas
+  [0,4,8],[2,4,6]          // diagonales
+];
+
+let model = null;
+let board = Array(9).fill(0);
+let gameOver = false;
+let humanTurn = false; // arranca la IA
+
+const boardEl  = document.getElementById('board');
+const statusEl = document.getElementById('status');
+const resetBtn = document.getElementById('reset');
+
+// ---- Construir las 9 celdas ----
+const cells = [];
+for (let i = 0; i < 9; i++) {
+  const btn = document.createElement('button');
+  btn.className = 'cell';
+  btn.dataset.idx = i;
+  btn.innerHTML = '<span class="heat"></span><span class="symbol"></span><span class="conf"></span>';
+  btn.addEventListener('click', () => onHumanMove(i));
+  boardEl.appendChild(btn);
+  cells.push(btn);
+}
+
+// ============================================================
+// 1) CARGA DEL MODELO (mismo metodo del libro: tf.loadLayersModel)
+// ============================================================
+async function init() {
+  try {
+    model = await tf.loadLayersModel('model/ttt_model.json');
+    startGame();
+  } catch (err) {
+    statusEl.innerHTML = '<span class="loading">No se pudo cargar el modelo. '
+      + 'Abrí la página desde un servidor local (ver README).</span>';
+    console.error(err);
+  }
+}
+
+// ============================================================
+// 2) DECISION DE LA IA
+//    - Pasa el tablero por el modelo
+//    - Obtiene la probabilidad de cada casilla (softmax)
+//    - Elige la casilla VACIA con mayor probabilidad
+// ============================================================
+function predictProbs(state) {
+  return tf.tidy(() => {
+    const input = tf.tensor([state]);          // forma [1, 9]
+    const output = model.predict(input);       // forma [1, 9] (softmax)
+    return Array.from(output.dataSync());
+  });
+}
+
+function aiMove() {
+  const probs = predictProbs(board);
+
+  // mostrar la confianza de la IA sobre las casillas vacias (elemento distintivo)
+  showConfidence(probs);
+
+  // elegir la mejor jugada LEGAL (casilla vacia con mayor probabilidad)
+  let best = -1, bestP = -Infinity;
+  for (let i = 0; i < 9; i++) {
+    if (board[i] === 0 && probs[i] > bestP) { bestP = probs[i]; best = i; }
+  }
+
+  board[best] = 1;            // la IA es el jugador 1
+  paintCell(best, 1);
+  clearConfidence();          // limpiamos el heatmap tras decidir
+
+  if (checkEnd()) return;
+  humanTurn = true;
+  statusEl.textContent = 'Tu turno';
+}
+
+// ============================================================
+// 3) JUGADA DEL HUMANO
+// ============================================================
+function onHumanMove(i) {
+  if (gameOver || !humanTurn || board[i] !== 0) return;
+  board[i] = -1;              // el humano es el jugador -1
+  paintCell(i, -1);
+  if (checkEnd()) return;
+
+  humanTurn = false;
+  statusEl.textContent = 'La IA está pensando…';
+  // pequeño delay para que se note el turno de la maquina
+  setTimeout(aiMove, 350);
+}
+
+// ============================================================
+// 4) FIN DE PARTIDA (victoria / empate)
+// ============================================================
+function checkEnd() {
+  for (const [a,b,c] of WIN_LINES) {
+    if (board[a] !== 0 && board[a] === board[b] && board[b] === board[c]) {
+      gameOver = true;
+      highlightWin([a,b,c]);
+      if (board[a] === 1) setStatus('Ganó la IA ✕', 'win');
+      else                setStatus('¡Ganaste! ◯', 'lose');
+      lockBoard();
+      return true;
+    }
+  }
+  if (board.every(v => v !== 0)) {
+    gameOver = true;
+    setStatus('Empate', 'draw');
+    return true;
+  }
+  return false;
+}
+
+// ============================================================
+//  Utilidades de interfaz
+// ============================================================
+function paintCell(i, player) {
+  const sym = cells[i].querySelector('.symbol');
+  sym.textContent = player === 1 ? '✕' : '◯';
+  cells[i].classList.add(player === 1 ? 'ai' : 'human');
+  cells[i].disabled = true;
+}
+
+function showConfidence(probs) {
+  for (let i = 0; i < 9; i++) {
+    if (board[i] !== 0) continue;
+    const conf = cells[i].querySelector('.conf');
+    const heat = cells[i].querySelector('.heat');
+    conf.textContent = (probs[i] * 100).toFixed(0) + '%';
+    heat.style.opacity = Math.min(probs[i] * 1.4, 1); // intensidad segun confianza
+  }
+}
+function clearConfidence() {
+  cells.forEach(c => {
+    c.querySelector('.conf').textContent = '';
+    c.querySelector('.heat').style.opacity = 0;
+  });
+}
+
+function highlightWin(line){ line.forEach(i => cells[i].classList.add('win')); }
+function lockBoard(){ cells.forEach(c => c.disabled = true); }
+function setStatus(txt, cls){ statusEl.textContent = txt; statusEl.className = 'status ' + cls; }
+
+// ============================================================
+//  Iniciar / reiniciar
+// ============================================================
+function startGame() {
+  board = Array(9).fill(0);
+  gameOver = false;
+  humanTurn = false;
+  cells.forEach(c => {
+    c.disabled = false;
+    c.className = 'cell';
+    c.querySelector('.symbol').textContent = '';
+    c.querySelector('.conf').textContent = '';
+    c.querySelector('.heat').style.opacity = 0;
+  });
+  statusEl.className = 'status';
+  statusEl.textContent = 'La IA abre…';
+  setTimeout(aiMove, 400); // la IA juega primero
+}
+
+resetBtn.addEventListener('click', startGame);
+init();
+</script>
+</body>
+</html>
